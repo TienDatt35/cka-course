@@ -1,0 +1,291 @@
+---
+id: 02-05
+title: Autoscaling - HPA
+sidebar_label: HPA Autoscaling
+description: Tự động scale số lượng Pod theo CPU/memory với Horizontal Pod Autoscaler
+keywords: [HPA, HorizontalPodAutoscaler, metrics-server, autoscaling, scale, kubernetes]
+---
+
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
+# Autoscaling — Horizontal Pod Autoscaler (HPA)
+
+:::info Trong kỳ thi CKA
+HPA thường xuất hiện dạng: "Tạo HPA cho Deployment X, target CPU 50%, min 2 max 5 replicas."
+Bài hay kết hợp với metrics-server — nếu `kubectl top` không chạy được thì HPA cũng không hoạt động.
+Nhớ dùng `kubectl autoscale` để tạo nhanh thay vì viết YAML từ đầu.
+:::
+
+## Tổng quan
+
+HPA (Horizontal Pod Autoscaler) tự động tăng/giảm số lượng Pod trong một Deployment (hoặc ReplicaSet, StatefulSet) dựa trên metrics thực tế — phổ biến nhất là CPU và memory.
+
+Hãy hình dung HPA như một người quản lý ca làm việc: khi có nhiều khách (traffic cao), họ gọi thêm nhân viên (tạo thêm Pod); khi vắng khách, cho bớt nhân viên về (giảm Pod). Kubernetes làm điều này tự động mà không cần bạn can thiệp thủ công.
+
+HPA khác với **VPA** (Vertical Pod Autoscaler — tăng CPU/memory của từng Pod) và **KEDA** (scale theo custom metrics như queue length). Trong CKA chỉ thi HPA.
+
+## Cơ chế hoạt động
+
+HPA controller chạy trong control plane, cứ mỗi **15 giây** poll metrics từ Metrics Server một lần. Khi CPU vượt ngưỡng target, nó tính số replicas cần thiết theo công thức:
+
+```
+desired_replicas = ceil(current_replicas × (current_metric / target_metric))
+```
+
+Ví dụ: đang có 2 Pod, CPU avg = 80%, target = 50% → `ceil(2 × 80/50) = ceil(3.2) = 4 Pod`.
+
+<!-- WIDGET: interactive cho hpa — mô phỏng traffic tăng → CPU tăng → HPA scale up → CPU giảm về ngưỡng -->
+
+## Điều kiện tiên quyết: Metrics Server
+
+HPA **bắt buộc** phải có Metrics Server. Không có Metrics Server thì HPA không hoạt động dù bạn tạo object thành công.
+
+```bash
+# Kiểm tra metrics-server có chạy không
+kubectl get deployment metrics-server -n kube-system
+
+# Nếu chưa có, cài đặt
+kubectl apply -f https://github.com/kubernetes-sigs/metrics-server/releases/latest/download/components.yaml
+
+# Verify — phải thấy được CPU/memory
+kubectl top nodes
+kubectl top pods
+```
+
+:::warning
+Trên kind cluster (dùng trong lab), metrics-server cần thêm flag `--kubelet-insecure-tls`. Script `setup.sh` của khoá học đã xử lý sẵn việc này.
+:::
+
+## Các lệnh quan trọng
+
+```bash
+# Tạo HPA nhanh bằng imperative command (dùng trong thi)
+kubectl autoscale deployment my-app --cpu-percent=50 --min=2 --max=10
+
+# Xem trạng thái HPA
+kubectl get hpa
+kubectl get hpa -w   # watch realtime
+
+# Xem chi tiết — quan trọng khi debug
+kubectl describe hpa my-app
+
+# Xoá HPA (không xoá Deployment)
+kubectl delete hpa my-app
+```
+
+## Ví dụ thực tế
+
+### Ví dụ 1: Tạo HPA cơ bản
+
+Tạo Deployment trước, sau đó gắn HPA vào.
+
+```yaml
+# deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: php-apache
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: php-apache
+  template:
+    metadata:
+      labels:
+        app: php-apache
+    spec:
+      containers:
+      - name: php-apache
+        image: registry.k8s.io/hpa-example
+        ports:
+        - containerPort: 80
+        resources:
+          requests:
+            cpu: 200m      # BẮT BUỘC phải có requests để HPA tính được
+          limits:
+            cpu: 500m
+```
+
+```bash
+kubectl apply -f deployment.yaml
+kubectl expose deployment php-apache --port=80
+
+# Tạo HPA — target CPU 50%, min 1, max 10
+kubectl autoscale deployment php-apache --cpu-percent=50 --min=1 --max=10
+
+# Kiểm tra
+kubectl get hpa php-apache
+# NAME         REFERENCE               TARGETS   MINPODS   MAXPODS   REPLICAS
+# php-apache   Deployment/php-apache   0%/50%    1         10        1
+```
+
+:::caution Lỗi hay gặp
+Nếu cột TARGETS hiện `<unknown>/50%` sau vài phút, nghĩa là HPA không lấy được metrics. Kiểm tra `kubectl top pods` có chạy không.
+:::
+
+### Ví dụ 2: HPA bằng YAML (declarative)
+
+```yaml
+# hpa.yaml
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: php-apache
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: php-apache
+  minReplicas: 1
+  maxReplicas: 10
+  metrics:
+  - type: Resource
+    resource:
+      name: cpu
+      target:
+        type: Utilization
+        averageUtilization: 50
+```
+
+```bash
+kubectl apply -f hpa.yaml
+kubectl get hpa php-apache -w
+```
+
+### Ví dụ 3: Giả lập traffic để trigger scale up
+
+```bash
+# Terminal 1: tạo load
+kubectl run load-generator --image=busybox:1.28 --rm -it --restart=Never -- \
+  /bin/sh -c "while sleep 0.01; do wget -q -O- http://php-apache; done"
+
+# Terminal 2: watch HPA scale
+kubectl get hpa -w
+# Sau 1-2 phút sẽ thấy REPLICAS tăng lên
+```
+
+## Bài tập Lab
+
+:::tip Chuẩn bị môi trường
+Mở Codespace từ repo khoá học. Cluster đã sẵn sàng với metrics-server đã cài.
+:::
+
+### Bài 1: Tạo HPA đơn giản (cơ bản)
+
+**Yêu cầu:**
+Namespace `production` đã có sẵn Deployment tên `web-app` với image `nginx`. Tạo HPA cho Deployment này với các thông số:
+- Target CPU utilization: **60%**
+- Minimum replicas: **2**
+- Maximum replicas: **8**
+
+Sau khi tạo, verify HPA đang ở trạng thái hoạt động bình thường (TARGETS không phải `<unknown>`).
+
+**Hints:**
+- Dùng `kubectl autoscale` để tạo nhanh
+- Nếu Deployment chưa có `resources.requests.cpu`, HPA sẽ không tính được metrics
+
+<details>
+<summary>Xem đáp án</summary>
+
+```bash
+# Cách 1: imperative (nhanh nhất trong thi)
+kubectl autoscale deployment web-app -n production \
+  --cpu-percent=60 --min=2 --max=8
+
+# Verify
+kubectl get hpa web-app -n production
+kubectl describe hpa web-app -n production
+
+# Nếu Deployment thiếu resource requests, patch trước
+kubectl patch deployment web-app -n production --patch '
+spec:
+  template:
+    spec:
+      containers:
+      - name: nginx
+        resources:
+          requests:
+            cpu: 100m
+'
+```
+
+</details>
+
+### Bài 2: HPA kết hợp troubleshoot (trung bình)
+
+**Yêu cầu:**
+Namespace `staging` có HPA tên `api-hpa` đang ở trạng thái lỗi — TARGETS hiện `<unknown>`. Tìm nguyên nhân và sửa để HPA hoạt động bình thường.
+
+**Hints:**
+- `kubectl describe hpa` sẽ cho biết lỗi cụ thể ở phần Events
+- Kiểm tra Deployment có `resources.requests` chưa
+- Kiểm tra metrics-server có chạy không
+
+<details>
+<summary>Xem đáp án</summary>
+
+```bash
+# Bước 1: xem lỗi
+kubectl describe hpa api-hpa -n staging
+# Tìm dòng: "failed to get cpu utilization" hoặc "missing request for cpu"
+
+# Bước 2: kiểm tra Deployment
+kubectl get deployment -n staging -o yaml | grep -A5 resources
+
+# Bước 3: sửa — thêm resource requests
+kubectl set resources deployment api -n staging \
+  --requests=cpu=100m,memory=128Mi
+
+# Bước 4: verify
+kubectl get hpa api-hpa -n staging
+# TARGETS phải hiện số thực, không phải <unknown>
+```
+
+</details>
+
+## Lỗi thường gặp
+
+| Lỗi | Nguyên nhân | Cách fix |
+|-----|------------|----------|
+| `TARGETS: <unknown>` | Deployment thiếu `resources.requests.cpu` | Thêm `requests.cpu` vào container spec |
+| `unable to get metrics` | Metrics Server chưa cài hoặc lỗi | `kubectl get pods -n kube-system` kiểm tra metrics-server |
+| HPA không scale dù CPU cao | `maxReplicas` đã đạt | Tăng `maxReplicas` hoặc xem `kubectl describe hpa` |
+| Scale down quá chậm | Cooldown period mặc định 5 phút | Bình thường — HPA có built-in stabilization window |
+| `autoscaling/v2beta2 not found` | Dùng API version cũ | Dùng `autoscaling/v2` (K8s >= 1.26) |
+
+## Cheat sheet
+
+```bash
+# Tạo HPA nhanh
+kubectl autoscale deployment NAME --cpu-percent=TARGET --min=MIN --max=MAX
+
+# Xem tất cả HPA trong cluster
+kubectl get hpa -A
+
+# Watch realtime
+kubectl get hpa -w
+
+# Xem events và lỗi
+kubectl describe hpa NAME
+
+# Edit HPA đang chạy
+kubectl edit hpa NAME
+
+# Scale manual tạm thời (ghi đè HPA)
+kubectl scale deployment NAME --replicas=3
+# Lưu ý: HPA sẽ override lại sau 15-30s
+
+# Xoá HPA (giữ nguyên Deployment)
+kubectl delete hpa NAME
+
+# Kiểm tra metrics-server
+kubectl top pods
+kubectl top nodes
+```
+
+## Tài liệu tham khảo
+- [Kubernetes Docs — Horizontal Pod Autoscaling](https://kubernetes.io/docs/tasks/run-application/horizontal-pod-autoscale/)
+- [Kubernetes Docs — HPA Walkthrough](https://kubernetes.io/docs/tasks/run-application/horizontal-pod-autoscale-walkthrough/)
+- [autoscaling/v2 API Reference](https://kubernetes.io/docs/reference/kubernetes-api/workload-resources/horizontal-pod-autoscaler-v2/)

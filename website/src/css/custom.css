@@ -1,0 +1,39 @@
+/* src/css/custom.css */
+
+:root {
+    --ifm-color-primary: #326ce5;
+    --ifm-color-primary-dark: #1a5cd4;
+    --ifm-color-primary-darker: #1756c9;
+    --ifm-color-primary-darkest: #1347a6;
+    --ifm-color-primary-light: #4b7de9;
+    --ifm-color-primary-lighter: #5686eb;
+    --ifm-color-primary-lightest: #7a9ff0;
+    --ifm-code-font-size: 90%;
+    --docusaurus-highlighted-code-line-bg: rgba(0, 0, 0, 0.08);
+  }
+  
+  [data-theme='dark'] {
+    --ifm-color-primary: #7a9ff0;
+    --ifm-color-primary-dark: #5686eb;
+    --ifm-color-primary-darker: #4b7de9;
+    --ifm-color-primary-darkest: #326ce5;
+    --ifm-color-primary-light: #94b3f3;
+    --ifm-color-primary-lighter: #9fbaf4;
+    --ifm-color-primary-lightest: #c3d3f9;
+    --docusaurus-highlighted-code-line-bg: rgba(0, 0, 0, 0.3);
+  }
+  
+  /* CKA exam info box */
+  .alert--info {
+    border-left: 4px solid var(--ifm-color-primary);
+  }
+  
+  /* Code blocks */
+  .prism-code {
+    font-size: 0.875rem;
+  }
+  
+  /* Navbar */
+  .navbar__brand {
+    font-weight: 700;
+  }
